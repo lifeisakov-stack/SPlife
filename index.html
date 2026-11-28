@@ -570,7 +570,8 @@ const blobToB64 = b => new Promise((res, rej) => { const r = new FileReader(); r
 async function aiRequest(body) {
   let r; try { r = await fetch(AI_URL, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ initData: (tg && tg.initData) || "", ...body }) }); } catch (e) { throw { code: "network" }; }
   let d = {}; try { d = await r.json(); } catch (e) { /* не JSON */ }
-  if (!r.ok) throw { code: d.error || "upstream", userId: d.userId };
+  if (r.status === 413) throw { code: "too_large" };
+  if (!r.ok) throw { code: d.error || (r.status === 404 ? "no_server" : "upstream"), userId: d.userId, detail: d.detail };
   return d.text || "";
 }
 function parseJsonText(t) {
@@ -583,8 +584,11 @@ function makeProxyAI() {
     const turns = Array.isArray(input) ? input.map(m => ({ role: m.role, content: String(m.content) })) : [{ role: "user", content: String(input) }];
     const body = { messages: turns, tier: (opts.images && opts.images.length) || Array.isArray(input) ? "default" : "quick" };
     if (opts.images && opts.images.length) {
-      const blob = await shrinkImage(opts.images[0]).catch(() => opts.images[0]);
-      body.image = await blobToB64(blob); body.mediaType = blob.type || "image/jpeg";
+      const img0 = opts.images[0];
+      const blob = img0.type === "image/jpeg" && img0.size < 1.5e6 ? img0 : await shrinkImage(img0).catch(() => img0);
+      if (!/^image\/(jpeg|png|webp|gif)$/.test(blob.type)) throw { code: "image_rejected" }; // HEIC и т.п. ИИ не примет
+      if (blob.size > 3.3e6) throw { code: "too_large" }; // лимит тела запроса Vercel 4.5 МБ
+      body.image = await blobToB64(blob); body.mediaType = blob.type;
     }
     return aiRequest(body);
   };
@@ -1318,6 +1322,9 @@ function aiError(e) {
   if (e?.code === "image_rejected") return "Фото не подошло (формат или размер). Сними ещё раз или выбери другое фото.";
   if (e?.code === "images_unavailable") return "Отправка фото ИИ не разрешена. Закрой страницу, открой заново и разреши отправку фото.";
   if (e?.code === "cancelled") return "";
+  if (e?.code === "no_server") return "Сервер ИИ не найден: на Vercel должен быть файл api/ai.js. Сделай Redeploy.";
+  if (e?.code === "not_configured") return "На Vercel не настроен ИИ: нужны BOT_TOKEN и ключ ИИ (например ANTHROPIC_API_KEY), затем Redeploy.";
+  if (e?.code === "upstream" && e.detail) return `Ошибка ИИ: ${e.detail}`;
   return `ИИ сейчас недоступен${e?.code ? " (" + e.code + ")" : ""}. Добавь вручную или попробуй позже.`;
 }
 async function aiFood(text, image) {
@@ -1400,10 +1407,16 @@ async function weekReview() {
   state.reviewing = false; render();
 }
 async function shrinkImage(file) {
-  const bmp = await createImageBitmap(file);
-  const sc = Math.min(1, 1400 / Math.max(bmp.width, bmp.height));
-  const c = document.createElement("canvas"); c.width = Math.round(bmp.width * sc); c.height = Math.round(bmp.height * sc);
-  c.getContext("2d").drawImage(bmp, 0, 0, c.width, c.height);
+  // createImageBitmap есть не во всех WebView Telegram, поэтому запасной путь через <img>
+  let src;
+  try { src = await createImageBitmap(file); }
+  catch (e) {
+    src = await new Promise((res, rej) => { const u = URL.createObjectURL(file), im = new Image(); im.onload = () => { URL.revokeObjectURL(u); res(im); }; im.onerror = () => { URL.revokeObjectURL(u); rej(new Error("img")); }; im.src = u; });
+  }
+  const w = src.width || src.naturalWidth, h = src.height || src.naturalHeight;
+  const sc = Math.min(1, 1400 / Math.max(w, h));
+  const c = document.createElement("canvas"); c.width = Math.round(w * sc); c.height = Math.round(h * sc);
+  c.getContext("2d").drawImage(src, 0, 0, c.width, c.height);
   return new Promise((res, rej) => c.toBlob(b => b ? res(b) : rej(new Error("toBlob")), "image/jpeg", 0.85));
 }
 async function uploadPhoto(file) {
@@ -1556,7 +1569,7 @@ document.addEventListener("input", e => {
 document.addEventListener("change", e => {
   const el = e.target, k = state.date;
   if (el.id === "prog-photo" && el.files?.[0]) { uploadPhoto(el.files[0]); el.value = ""; return; }
-  if (el.id === "food-photo" && el.files?.[0]) { aiFood(document.getElementById("food-text")?.value.trim() || "", el.files[0]); return; }
+  if (el.id === "food-photo" && el.files?.[0]) { const f = el.files[0]; el.value = ""; aiFood(document.getElementById("food-text")?.value.trim() || "", f); return; }
   if (el.dataset.time) {
     const d = day(k); if (el.value) d[el.dataset.time] = el.value; else delete d[el.dataset.time];
     const h = sleepHours(d.bed, d.wake); if (h != null) d.sleep = h;
