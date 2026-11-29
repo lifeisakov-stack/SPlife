@@ -1,10 +1,10 @@
 // Vercel serverless-функция: ИИ для SPLife внутри Telegram. Работает с разными провайдерами.
 // Обязательно: BOT_TOKEN, ALLOWED_IDS (Telegram ID через запятую) и ключ ХОТЯ БЫ ОДНОГО провайдера:
-//   ANTHROPIC_API_KEY | OPENAI_API_KEY | GEMINI_API_KEY | OPENROUTER_API_KEY | AI_API_KEY (+AI_BASE_URL)
+//   ANTHROPIC_API_KEY | OPENAI_API_KEY | GEMINI_API_KEY | XAI_API_KEY (Grok) | OPENROUTER_API_KEY | AI_API_KEY (+AI_BASE_URL)
 // Можно задать НЕСКОЛЬКО ключей: если один ИИ не ответил (лимит, ошибка), запрос уйдёт к следующему.
 // Необязательно: AI_PROVIDER (кто первый), AI_ORDER (порядок через запятую, напр. "anthropic,openai,gemini"),
 //   MODEL_QUICK, MODEL_DEFAULT (модели только для первого провайдера),
-//   OPENAI_MODEL, GEMINI_MODEL, ANTHROPIC_MODEL, OPENROUTER_MODEL — своя модель для конкретного ИИ (если старую отключили)
+//   OPENAI_MODEL, GEMINI_MODEL, XAI_MODEL, ANTHROPIC_MODEL, OPENROUTER_MODEL — своя модель для конкретного ИИ (если старую отключили)
 const crypto = require("crypto");
 
 const PROVIDERS = {
@@ -12,6 +12,7 @@ const PROVIDERS = {
   openai: { key: "OPENAI_API_KEY", base: "https://api.openai.com/v1", quick: "gpt-4o-mini", main: "gpt-4o" },
   gemini: { key: "GEMINI_API_KEY", quick: "gemini-3.8-flash", main: "gemini-3.8-flash" },
   openrouter: { key: "OPENROUTER_API_KEY", base: "https://openrouter.ai/api/v1", quick: "openai/gpt-4o-mini", main: "anthropic/claude-sonnet-4.5" },
+  xai: { key: "XAI_API_KEY", base: "https://api.x.ai/v1", quick: "grok-4.3", main: "grok-4.6" }, // Grok
   custom: { key: "AI_API_KEY", quick: "", main: "" }, // любой OpenAI-совместимый: DeepSeek, Groq, Mistral... нужен AI_BASE_URL и MODEL_*
 };
 
@@ -54,7 +55,7 @@ async function call(name, env, model, messages, img, timeoutMs) {
     const d = await r.json(); if (!r.ok) throw new Error(d.error && d.error.message);
     return (((d.candidates || [])[0] || {}).content || { parts: [] }).parts.map(p => p.text || "").join("");
   }
-  // OpenAI и совместимые (openai, openrouter, custom)
+  // OpenAI и совместимые (openai, xai/Grok, openrouter, custom)
   const base = (name === "custom" ? env.AI_BASE_URL : PROVIDERS[name].base || "").replace(/\/$/, "");
   if (!base) throw new Error("AI_BASE_URL не задан");
   const ms = messages.map(m => ({ ...m }));
