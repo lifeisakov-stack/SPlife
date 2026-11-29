@@ -36,8 +36,8 @@ function checkInitData(initData, botToken) {
   try { return JSON.parse(p.get("user") || "null"); } catch (e) { return null; }
 }
 
-async function call(name, env, model, messages, img) {
-  const signal = AbortSignal.timeout(25000); // не ждём зависший ИИ дольше 25 с
+async function call(name, env, model, messages, img, timeoutMs) {
+  const signal = AbortSignal.timeout(timeoutMs); // сколько осталось из общего лимита функции
   const key = env[PROVIDERS[name].key];
   const img64 = img && img.data ? img : null;
   if (name === "anthropic") {
@@ -80,14 +80,17 @@ module.exports = async (req, res) => {
   const messages = (body.messages || []).slice(-20).map(m => ({ role: m.role === "assistant" ? "assistant" : "user", content: String(m.content).slice(0, 12000) }));
   if (!messages.length) return res.status(400).json({ error: "empty" });
   const quick = body.tier === "quick", img = body.image ? { data: body.image, type: body.mediaType || "image/jpeg" } : null;
-  const errors = [];
+  const errors = [], deadline = Date.now() + 55000; // общий лимит 55 с (функция живёт до 60 с)
   for (const [i, n] of chain.entries()) {
     const P = PROVIDERS[n];
     const custom = i === 0 ? (quick ? env.MODEL_QUICK : env.MODEL_DEFAULT) : ""; // свои модели — только для первого
     const model = custom || env[n.toUpperCase() + "_MODEL"] || (quick ? P.quick : P.main);
     if (!model) { errors.push(`${n}: не задана модель`); continue; }
     try {
-      const text = await call(n, env, model, messages, img);
+      const left = deadline - Date.now();
+      if (left < 3000) { errors.push(`${n}: не хватило времени`); break; }
+      const last = i === chain.length - 1;
+      const text = await call(n, env, model, messages, img, last ? left : Math.min(left, 30000)); // последнему ИИ — всё оставшееся время
       if (!text) throw new Error("пустой ответ");
       return res.status(200).json({ text, provider: n });
     } catch (e) {
