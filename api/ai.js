@@ -3,13 +3,14 @@
 //   ANTHROPIC_API_KEY | OPENAI_API_KEY | GEMINI_API_KEY | OPENROUTER_API_KEY | AI_API_KEY (+AI_BASE_URL)
 // Можно задать НЕСКОЛЬКО ключей: если один ИИ не ответил (лимит, ошибка), запрос уйдёт к следующему.
 // Необязательно: AI_PROVIDER (кто первый), AI_ORDER (порядок через запятую, напр. "anthropic,openai,gemini"),
-//   MODEL_QUICK, MODEL_DEFAULT (модели только для первого провайдера)
+//   MODEL_QUICK, MODEL_DEFAULT (модели только для первого провайдера),
+//   OPENAI_MODEL, GEMINI_MODEL, ANTHROPIC_MODEL, OPENROUTER_MODEL — своя модель для конкретного ИИ (если старую отключили)
 const crypto = require("crypto");
 
 const PROVIDERS = {
   anthropic: { key: "ANTHROPIC_API_KEY", quick: "claude-haiku-5-5", main: "claude-sonnet-5-5" },
   openai: { key: "OPENAI_API_KEY", base: "https://api.openai.com/v1", quick: "gpt-4o-mini", main: "gpt-4o" },
-  gemini: { key: "GEMINI_API_KEY", quick: "gemini-2.5-flash", main: "gemini-2.5-flash" },
+  gemini: { key: "GEMINI_API_KEY", quick: "gemini-3.8-flash", main: "gemini-3.8-flash" },
   openrouter: { key: "OPENROUTER_API_KEY", base: "https://openrouter.ai/api/v1", quick: "openai/gpt-4o-mini", main: "anthropic/claude-sonnet-4.5" },
   custom: { key: "AI_API_KEY", quick: "", main: "" }, // любой OpenAI-совместимый: DeepSeek, Groq, Mistral... нужен AI_BASE_URL и MODEL_*
 };
@@ -83,7 +84,7 @@ module.exports = async (req, res) => {
   for (const [i, n] of chain.entries()) {
     const P = PROVIDERS[n];
     const custom = i === 0 ? (quick ? env.MODEL_QUICK : env.MODEL_DEFAULT) : ""; // свои модели — только для первого
-    const model = custom || (quick ? P.quick : P.main);
+    const model = custom || env[n.toUpperCase() + "_MODEL"] || (quick ? P.quick : P.main);
     if (!model) { errors.push(`${n}: не задана модель`); continue; }
     try {
       const text = await call(n, env, model, messages, img);
