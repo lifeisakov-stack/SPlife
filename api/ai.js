@@ -1,10 +1,10 @@
 // Vercel serverless-функция: ИИ для SPLife внутри Telegram. Работает с разными провайдерами.
 // Обязательно: BOT_TOKEN, ALLOWED_IDS (Telegram ID через запятую) и ключ ХОТЯ БЫ ОДНОГО провайдера:
-//   ANTHROPIC_API_KEY | OPENAI_API_KEY | GEMINI_API_KEY | OPENROUTER_API_KEY | AI_API_KEY (+AI_BASE_URL)
+//   ANTHROPIC_API_KEY | OPENAI_API_KEY | GEMINI_API_KEY | XAI_API_KEY (Grok) | OPENROUTER_API_KEY | AI_API_KEY (+AI_BASE_URL)
 // Можно задать НЕСКОЛЬКО ключей: если один ИИ не ответил (лимит, ошибка), запрос уйдёт к следующему.
 // Необязательно: AI_PROVIDER (кто первый), AI_ORDER (порядок через запятую, напр. "anthropic,openai,gemini"),
 //   MODEL_QUICK, MODEL_DEFAULT (модели только для первого провайдера),
-//   OPENAI_MODEL, GEMINI_MODEL, ANTHROPIC_MODEL, OPENROUTER_MODEL — своя модель для конкретного ИИ (если старую отключили)
+//   OPENAI_MODEL, GEMINI_MODEL, XAI_MODEL, ANTHROPIC_MODEL, OPENROUTER_MODEL — своя модель для конкретного ИИ (если старую отключили)
 const crypto = require("crypto");
 
 const PROVIDERS = {
@@ -12,6 +12,7 @@ const PROVIDERS = {
   openai: { key: "OPENAI_API_KEY", base: "https://api.openai.com/v1", quick: "gpt-4o-mini", main: "gpt-4o" },
   gemini: { key: "GEMINI_API_KEY", quick: "gemini-3.8-flash", main: "gemini-3.8-flash" },
   openrouter: { key: "OPENROUTER_API_KEY", base: "https://openrouter.ai/api/v1", quick: "openai/gpt-4o-mini", main: "anthropic/claude-sonnet-4.5" },
+  xai: { key: "XAI_API_KEY", base: "https://api.x.ai/v1", quick: "grok-4.3", main: "grok-4.6" }, // Grok
   custom: { key: "AI_API_KEY", quick: "", main: "" }, // любой OpenAI-совместимый: DeepSeek, Groq, Mistral... нужен AI_BASE_URL и MODEL_*
 };
 
@@ -36,8 +37,8 @@ function checkInitData(initData, botToken) {
   try { return JSON.parse(p.get("user") || "null"); } catch (e) { return null; }
 }
 
-async function call(name, env, model, messages, img) {
-  const signal = AbortSignal.timeout(25000); // не ждём зависший ИИ дольше 25 с
+async function call(name, env, model, messages, img, timeoutMs) {
+  const signal = AbortSignal.timeout(timeoutMs); // сколько осталось из общего лимита функции
   const key = env[PROVIDERS[name].key];
   const img64 = img && img.data ? img : null;
   if (name === "anthropic") {
@@ -54,7 +55,7 @@ async function call(name, env, model, messages, img) {
     const d = await r.json(); if (!r.ok) throw new Error(d.error && d.error.message);
     return (((d.candidates || [])[0] || {}).content || { parts: [] }).parts.map(p => p.text || "").join("");
   }
-  // OpenAI и совместимые (openai, openrouter, custom)
+  // OpenAI и совместимые (openai, xai/Grok, openrouter, custom)
   const base = (name === "custom" ? env.AI_BASE_URL : PROVIDERS[name].base || "").replace(/\/$/, "");
   if (!base) throw new Error("AI_BASE_URL не задан");
   const ms = messages.map(m => ({ ...m }));
@@ -80,14 +81,17 @@ module.exports = async (req, res) => {
   const messages = (body.messages || []).slice(-20).map(m => ({ role: m.role === "assistant" ? "assistant" : "user", content: String(m.content).slice(0, 12000) }));
   if (!messages.length) return res.status(400).json({ error: "empty" });
   const quick = body.tier === "quick", img = body.image ? { data: body.image, type: body.mediaType || "image/jpeg" } : null;
-  const errors = [];
+  const errors = [], deadline = Date.now() + 55000; // общий лимит 55 с (функция живёт до 60 с)
   for (const [i, n] of chain.entries()) {
     const P = PROVIDERS[n];
     const custom = i === 0 ? (quick ? env.MODEL_QUICK : env.MODEL_DEFAULT) : ""; // свои модели — только для первого
     const model = custom || env[n.toUpperCase() + "_MODEL"] || (quick ? P.quick : P.main);
     if (!model) { errors.push(`${n}: не задана модель`); continue; }
     try {
-      const text = await call(n, env, model, messages, img);
+      const left = deadline - Date.now();
+      if (left < 3000) { errors.push(`${n}: не хватило времени`); break; }
+      const last = i === chain.length - 1;
+      const text = await call(n, env, model, messages, img, last ? left : Math.min(left, 30000)); // последнему ИИ — всё оставшееся время
       if (!text) throw new Error("пустой ответ");
       return res.status(200).json({ text, provider: n });
     } catch (e) {
